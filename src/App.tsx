@@ -381,6 +381,30 @@ function GameScreen({ game, players, games, prepareNext, repo, now, busy, run, b
   const visible = sortPlays(plays.filter(p => !p.cancelled));
   const last = [...visible].sort((a, b) => b.createdAt - a.createdAt).at(0);
   const inconsistentClock = !!q && q.endedAt === null && now < q.startedAt;
+  // 直前の記録から取り消した記録。表示中は取り消しボタンを出さず、二重タップで別の記録を取り消さない。
+  const [undone, setUndone] = useState<Play | null>(null);
+  useEffect(() => {
+    if (!undone) return;
+    const timer = setTimeout(() => setUndone(null), 5000);
+    return () => clearTimeout(timer);
+  }, [undone]);
+  // 新しい記録が保存されたら通常表示に戻す。
+  useEffect(() => { if (undone && last && last.createdAt > undone.createdAt) setUndone(null); }, [undone, last]);
+  function undoLast(targetId: string) {
+    // 対象はクリック時点のIDで固定する。
+    const target = plays.find(p => p.id === targetId && !p.cancelled);
+    if (!target || undone) return;
+    setUndone(target);
+    void run(async () => {
+      try { await repo.savePlay({ ...target, cancelled: true, updatedAt: Date.now() }); }
+      catch (error) { setUndone(null); throw error; }
+    });
+  }
+  function redoUndone() {
+    if (!undone) return;
+    const target = undone;
+    void run(async () => { await repo.savePlay({ ...target, cancelled: false, updatedAt: Date.now() }); setUndone(null); });
+  }
   const alreadySaved = draft && plays.some(p => p.id === draft.id);
   useEffect(() => { if (alreadySaved) setDraft(null); }, [alreadySaved]);
 
@@ -442,7 +466,7 @@ function GameScreen({ game, players, games, prepareNext, repo, now, busy, run, b
       {game.kind !== 'scrimmage' && <button ref={opponentFocus} className="full opponent-action" disabled={game.status !== 'running' || busy || inconsistentClock} onClick={() => { setOpponentDraft(beginPlay(game, 'made', Date.now())); setOpponentNumber(''); setAddingNumber(false); }}>相手のシュート決</button>}
       <div className="to-actions">{toButtons.map(a => <button key={a} aria-label={a === 'timeout' ? 'タイムアウト' : undefined} disabled={busy || !playsLoaded || (a !== 'foul' && game.status !== 'running')} onClick={() => setToAction(a)}>{a === 'foul' ? 'ファウル' : a === 'timeout' ? <>タイム<wbr />アウト</> : 'Player in'}</button>)}</div>
       {game.status === 'ready' && <p className="muted small center">試合開始後に記録できます。</p>}
-      <section className="last-play panel"><h2>直前の記録</h2>{last ? <><PlayLine play={last} game={game} /><button className="quiet small" disabled={busy} onClick={() => { void run(() => repo.savePlay({ ...last, cancelled: true, updatedAt: Date.now() })); }}>この記録を取り消す</button></> : <p className="muted">まだ記録がありません。</p>}</section>
+      <section className="last-play panel"><h2>直前の記録</h2>{undone ? <><PlayLine play={undone} game={game} /><p role="status">取り消しました</p><button className="quiet small" disabled={busy} onClick={redoUndone}>元に戻す</button></> : last ? <><PlayLine play={last} game={game} /><button className="quiet small" disabled={busy} onClick={() => undoLast(last.id)}>この記録を取り消す</button></> : <p className="muted">まだ記録がありません。</p>}</section>
       <div className="quarter-actions">{game.status === 'running' && <button disabled={busy || !!draft || !!opponentDraft || !!toAction || inconsistentClock} onClick={() => setConfirm('quarter')}>{game.kind === 'scrimmage' ? 'このゲームを終了' : 'このQを終了'}</button>}</div>
     </>}
 
@@ -460,7 +484,7 @@ function GameScreen({ game, players, games, prepareNext, repo, now, busy, run, b
     {(game.status !== 'finished' || showHistory) && <section className="history"><button className="full" disabled={busy || !game.quarters.length} onClick={() => setRetro(true)}>記録漏れを追加</button><div className="row"><h2>記録一覧 <span className="muted">{visible.length}件・{showAll ? '古い順' : '新しい順'}</span></h2>{visible.length > 5 && <button className="quiet small" onClick={() => setShowAll(!showAll)}>{showAll ? '最近の5件' : 'すべて見る'}</button>}</div>
       {!visible.length ? <p className="empty">プレーを記録すると、ここに表示されます。</p> : <ol className="play-list">{displayPlays.map(play => <li key={play.id}><PlayLine play={play} game={game} /><div className="history-actions"><button className="quiet small" onClick={() => setEditing(play)}>訂正</button>{showHistory && <><button className="quiet small" disabled={busy || visible.filter(p => p.quarter === play.quarter)[0]?.id === play.id} onClick={() => { void movePlay(play, -1); }}>記録順を1つ早く</button><button className="quiet small" disabled={busy || visible.filter(p => p.quarter === play.quarter).at(-1)?.id === play.id} onClick={() => { void movePlay(play, 1); }}>記録順を1つ遅く</button></>}</div></li>)}</ol>}
     </section>}
-    {(game.status !== 'finished' || showHistory) && plays.some(p => p.cancelled) && <section className="panel"><button className="quiet" onClick={() => setCancelledOpen(!cancelledOpen)}>{cancelledOpen ? '取消済みを閉じる' : '取消済みを確認・復元'}</button>{cancelledOpen && <ul>{sortPlays(plays.filter(p => p.cancelled)).map(p => <li key={p.id}><PlayLine play={p} game={game} /><button disabled={busy} onClick={() => { void run(() => repo.savePlay({ ...p, cancelled: false, updatedAt: Date.now() })); }}>この記録を元に戻す</button></li>)}</ul>}</section>}
+    {(game.status !== 'finished' || showHistory) && plays.some(p => p.cancelled) && <section className="panel"><button className="quiet" onClick={() => setCancelledOpen(!cancelledOpen)}>{cancelledOpen ? '取消済みを閉じる' : '取消済みを確認・復元'}</button>{cancelledOpen && <ul>{sortPlays(plays.filter(p => p.cancelled)).map(p => <li key={p.id}><PlayLine play={p} game={game} /><button disabled={busy} onClick={() => { if (undone?.id === p.id) setUndone(null); void run(() => repo.savePlay({ ...p, cancelled: false, updatedAt: Date.now() })); }}>この記録を元に戻す</button></li>)}</ul>}</section>}
     {game.status === 'finished' && <details className="panel"><summary>その他の操作</summary><button className="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>この試合をゴミ箱へ</button><details className="panel"><summary>試合終了を取り消す</summary><p>時計を止めた状態で試合に戻します。得点の訂正は終了したまま行えます。</p><button disabled={busy} onClick={() => setConfirm('undoFinish')}>終了を取り消して試合に戻る</button></details><button onClick={() => setRosterOpen(true)}>この試合の選手を追加・訂正</button></details>}
     {game.status !== 'finished' && <button className="quiet full" onClick={() => setRosterOpen(true)}>この試合の選手を追加・訂正</button>}
     <details className="panel team-details"><summary>この試合の選手（{game.roster.length}人）</summary><button onClick={() => setSettings(true)}>スコアシート情報</button>{game.status === 'running' && <><button onClick={() => { setWakeError(''); setWakeEnabled(!wakeEnabled); }}>{wakeEnabled ? '画面の自動消灯を端末の設定に戻す' : '画面を消えにくくする'}</button>{wakeError && <p role="status">{wakeError}</p>}</>}<p>{sortPlayers(game.roster).map(p => `${p.number} ${p.name}`).join(' / ')}</p></details>
@@ -522,6 +546,8 @@ function EditPlay({ play, game, busy, close, save }: { play: Play; game: Game; b
     const elapsedMs = (minutes * 60 + seconds) * 1000;
     const quarter = game.quarters.find(q => q.number === value.quarter);
     if (!quarter || elapsedMs > elapsed(quarter, Date.now()) + 999) { setError('そのQの経過時間内で指定してください。'); return; }
+    // 自チーム側は名簿の選手（得点のみ選手不明も可）を選んでいる場合だけ保存する。
+    if (value.side !== 'opponent' && !game.roster.some(p => p.id === value.playerId) && !(value.action === 'made' && value.playerId === '@unknown')) { setError('選手を選んでください。'); return; }
     const { reboundKind: _reboundKind, outPlayerId: _outPlayerId, ...rest } = value;
     const playerId = value.side === 'opponent' && value.playerId === '' ? '@unknown' : value.playerId;
     const outPlayerId = value.side !== 'opponent' && value.action === 'sub' && value.outPlayerId && value.outPlayerId !== playerId ? value.outPlayerId : undefined;
@@ -532,8 +558,11 @@ function EditPlay({ play, game, busy, close, save }: { play: Play; game: Game; b
     {value.side === 'opponent' ? <label>相手の背番号<input inputMode="numeric" pattern="([0-9]|[1-9][0-9]|00)" maxLength={2} placeholder="不明なら空欄" required={value.action !== 'made'} value={value.playerId === '@unknown' ? '' : value.playerId} onChange={e => setValue({ ...value, playerId: e.target.value })} /></label> : value.action === 'sub' ? <>
       <label>入る選手<select value={value.playerId} onChange={e => setValue({ ...value, playerId: e.target.value })}>{sortPlayers(game.roster).map(p => <option key={p.id} value={p.id}>{p.number} {p.name}</option>)}</select></label>
       <label>出る選手<select value={value.outPlayerId ?? ''} onChange={e => { const next = { ...value }; if (e.target.value) next.outPlayerId = e.target.value; else delete next.outPlayerId; setValue(next); }}><option value="">選んでください</option>{sortPlayers(game.roster).map(p => <option key={p.id} value={p.id}>{p.number} {p.name}</option>)}</select></label>
-    </> : <label>選手<select value={value.playerId} onChange={e => setValue({ ...value, playerId: e.target.value })}>{value.action === 'made' && <option value="@unknown">選手不明</option>}{sortPlayers(game.roster).map(p => <option key={p.id} value={p.id}>{p.number} {p.name}</option>)}</select></label>}
-    {(value.side !== 'opponent' || game.kind === 'scrimmage') && <label>プレー<select value={value.action} onChange={e => { const action = e.target.value as Action; const next = { ...value, action }; if (action !== 'rebound') delete next.reboundKind; if (action !== 'sub') delete next.outPlayerId; if (action === 'sub' && next.playerId === '@unknown') next.playerId = sortPlayers(game.roster)[0]?.id ?? ''; setValue(next); }}>{actionOptions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
+    </> : <label>選手<select value={value.playerId} required onChange={e => setValue({ ...value, playerId: e.target.value })}><option value="">選んでください</option>{value.action === 'made' && <option value="@unknown">選手不明</option>}{sortPlayers(game.roster).map(p => <option key={p.id} value={p.id}>{p.number} {p.name}</option>)}</select></label>}
+    {(value.side !== 'opponent' || game.kind === 'scrimmage') && <label>プレー<select value={value.action} onChange={e => { const action = e.target.value as Action; const next = { ...value, action }; if (action !== 'rebound') delete next.reboundKind; if (action !== 'sub') delete next.outPlayerId; if (action === 'sub' && next.playerId === '@unknown') next.playerId = sortPlayers(game.roster)[0]?.id ?? '';
+      // 選手不明は得点のみ。他のプレーに変えたら選び直してもらい、表示と保存値を一致させる。
+      else if (action !== 'made' && next.side !== 'opponent' && next.playerId === '@unknown') next.playerId = '';
+      setValue(next); }}>{actionOptions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
     {isShot(value.action) && <label>シュート<select value={value.shot ?? '2'} onChange={e => setValue({ ...value, shot: e.target.value as Shot })}><option value="2">2点</option><option value="3">3点</option><option value="ft">フリースロー</option></select></label>}
     {value.action === 'rebound' && <label>リバウンドの種類<select value={value.reboundKind ?? ''} onChange={e => { const next = { ...value }; if (e.target.value === 'off' || e.target.value === 'def') next.reboundKind = e.target.value; else delete next.reboundKind; setValue(next); }}><option value="">区別なし</option><option value="off">攻撃リバウンド</option><option value="def">守備リバウンド</option></select></label>}
     <div className="two-fields"><label>クォーター<select value={value.quarter} onChange={e => setValue({ ...value, quarter: Number(e.target.value) })}>{game.quarters.map(q => <option key={q.number} value={q.number}>{periodLabel(game, q.number)}</option>)}</select></label><label>開始から（順序は記録一覧で変更）<input value={time} onChange={e => setTime(e.target.value)} placeholder="05:32" inputMode="text" required /></label></div>
@@ -552,11 +581,11 @@ function TeamInfo({ team, save, busy, onDirty }: { onDirty: (dirty: boolean) => 
 function Help() {
   return <><h1>使い方</h1><p>上のタブで「試合の記録」「過去の記録」「チーム情報」「使い方」を切り替えます。記録中に別のタブを開いても時計はそのままです。「試合の記録」で一覧へ戻り、「記録を再開」から試合を開けます。終了した試合は「過去の記録」で探せます。</p>
     <p>はじめて使うときは、選手を登録し、新しい試合を作って、試合開始を押します。プレーを記録し、試合終了後に結果を見られます。</p>
-    <details className="panel"><summary>チームを作る・参加する</summary><p>最初の画面の「チームを作成」でチーム名と合言葉を決めます。すでに使われている合言葉は選べません。「チームに参加」では、教えてもらった合言葉を入力します。</p><p>「チーム情報」ではチーム名の変更と合言葉の確認ができます。「退出」はこの端末からチームを離れる操作です。もう一度入るときは合言葉が必要です。</p></details>
+    <details className="panel"><summary>チームを作る・参加する</summary><p>最初の画面の「チームを作成」でチーム名と合言葉を決めます。すでに使われている合言葉は選べません。合言葉の全角・半角の違いは区別しません。「チームに参加」では、教えてもらった合言葉を入力します。</p><p>「チーム情報」ではチーム名の変更と合言葉の確認ができます。「退出」はこの端末からチームを離れる操作です。もう一度入るときは合言葉が必要です。</p></details>
     <details className="panel"><summary>選手を登録する</summary><p>「チーム情報」の「選手登録・変更」で名前と背番号を入力し、「選手を追加」を押します。続けて何人でも登録できます。「変更」で名前や番号を直せます。「非表示」は今後の試合で選ばない選手に使い、「戻す」で再表示します。</p><p>選手を追加した後、入力欄の下に保存結果が表示されます。「登録を完了して〇〇へ」を押すと表示された画面に戻ります。入力中の選手は追加ボタンを押すまで登録されません。登録選手の変更は過去の試合には反映されません。</p></details>
     <details className="panel"><summary>試合を準備する</summary><p>「新しい試合」で「練習試合・大会」または「部内ゲーム」を選びます。日付と相手を入力し、参加する選手にチェックを付けます。「全員選択」「選択を外す」も使えます。選手が足りないときは「選手登録へ」から追加します。</p><p>部内ゲームは、チーム２に入る選手にもチェックを付けます。それ以外の参加選手はチーム１です。記録する範囲で、得点のみ、チーム１の個人成績、両チームの個人成績を選べます。</p><p>「記録オプション（任意）」では、アシスト・ターンオーバー・ブロックの記録、リバウンドの攻撃・守備の区別、交代と出場時間の記録を試合ごとにオンにできます。初期値はすべてオフで、試合の途中や終了後も「スコアシート情報」から変更できます。</p><p>「交代と出場時間」を使う場合、交代の記録にはスコアシート情報でスタメン（先発5人）の指定が必要です。ファウルアウトや失格になっても自動では交代にならないため、マネージャーが交代を記録してください。出場時間は交代の記録から自動計算され、訂正や取り消しにも自動で追随します。</p><p>必要に応じて「スコアシート情報」で大会名などを入力し、「この内容で試合を作成」を押します。情報は後から追加できます。</p></details>
     <details className="panel"><summary>試合中に記録する</summary><p>「試合開始」で時計が動きます。「一時停止」で時計を止め、「再開」で続きから動かせます。止めている間も記録できます。会場の競技時計とは連動しません。</p><p>「シュート決」「シュート外」「リバウンド」「パスカット」を押して選手を選びます。シュートは続けて2点、3点、フリースローを選びます。得点した選手が分からない場合は、選手一覧の下にある「選手不明」を使えます。「選手を選び直す」「記録せず戻る」も使えます。</p><p>相手の得点は「相手のシュート決」から背番号と種類を選びます。初めての番号は「背番号を追加」から入力します。「背番号不明」も選べます。部内ゲームでは記録するチームを切り替えられます。</p><p>「ファウル」「タイムアウト」「Player in」からも記録できます。Player inは選手が初めて出たときに記録し、先発選手はスコアシート情報で設定します。タイムアウトの残り時間は会場の時計を見て入力します。</p><p>「このQを終了」で時計を止め、次のQを開始します。部内ゲームでは「このゲームを終了」を使います。必要なら「Q終了を取り消す」で戻せます。練習試合・大会では最後に「試合全体を終了」を押します。部内ゲームは「このゲームを終了」で結果画面に進みます。</p><p>「途中成績を見る」で、シュートなどの途中成績を確認できます。「ファウル数」に切り替えると、今のQのチームファウルと選手ごとの試合累計が見られます。「この試合の選手」を開くと名簿、スコアシート情報、画面を消えにくくする設定があります。端末によっては画面消灯を防げません。</p></details>
-    <details className="panel"><summary>記録を直す</summary><p>「直前の記録」の「この記録を取り消す」で直前の入力を取り消せます。記録一覧の「訂正」では選手、種類、時間などを直したり、取り消したりできます。「取消済みを確認・復元」から取り消した記録を戻せます。最近の5件は新しい順、「すべて見る」では古い順に表示します。</p><p>「記録漏れを追加」では、入れ忘れた記録と入れる位置を選びます。試合終了後の「記録を確認・訂正する」では「記録順を1つ早く」「記録順を1つ遅く」で同じQ内の順番も直せます。時刻の数字は変わりません。「その他の操作」から終了取消やこの試合の名簿変更もできます。「この試合の選手を追加・訂正」はその試合の名簿だけを変更します。</p></details>
+    <details className="panel"><summary>記録を直す</summary><p>「直前の記録」の「この記録を取り消す」で直前の入力を取り消せます。取り消した直後の約5秒間は「元に戻す」で戻せます。記録一覧の「訂正」では選手、種類、時間などを直したり、取り消したりできます。「取消済みを確認・復元」から取り消した記録を戻せます。最近の5件は新しい順、「すべて見る」では古い順に表示します。</p><p>「記録漏れを追加」では、入れ忘れた記録と入れる位置を選びます。試合終了後の「記録を確認・訂正する」では「記録順を1つ早く」「記録順を1つ遅く」で同じQ内の順番も直せます。時刻の数字は変わりません。「その他の操作」から終了取消やこの試合の名簿変更もできます。「この試合の選手を追加・訂正」はその試合の名簿だけを変更します。</p></details>
     <details className="panel"><summary>試合結果・過去の試合</summary><p>試合終了後に成績と得点を確認できます。チーム、Q、シュートの種類を切り替えられます。「—」は記録がなく確認も済んでいない欄で、記録オプションで追加したアシスト・ターンオーバー・ブロックやリバウンドの攻守区別も同じ扱いになります。記録を確認した項目は確認済みにできます。確認済みは、選択したチームと項目のすべてのQに適用されます。</p><p>「次の試合を準備」で相手・選手・組分けを確認し、「この内容で試合を作成」で新しい試合を作れます。相手が変わる場合は新しい相手を入力してください。「この連続ゲームの合計を見る」は同じ連続ゲームの読み込み済みの試合を集計します。必要に応じて一覧の「前の試合をもっと見る」を押してください。</p><p>試合一覧では相手や日付で検索できます。「ゴミ箱へ」で移した試合は30日以内なら戻せます。「試合終了を取り消す」も使えます。</p></details>
     <details className="panel"><summary>試合を削除する・元に戻す</summary><p>試合一覧の「ゴミ箱へ」で移動します。「過去の記録」の「ゴミ箱を見る」から、30日以内なら「元に戻す」を押せます。移動前の確認画面では日付と相手を確認し、「ゴミ箱へ移す」を押します。やめるときは「キャンセル」です。移動直後に表示される「元に戻す」でも取り消せます。</p><p>ゴミ箱では試合を押して成績やスコアシートを確認できます。編集はできません。「元に戻す」と、終了した試合は「過去の記録」、開始前・記録中の試合は「試合の記録」に戻ります。記録中の時計は停止した状態になるので、続けるときは「再開」を押してください。</p><p>移動と復元は通信があり、すべて保存済みのときに使えます。チーム全員に反映されます。30日後は復元できず、通常はその後1日程度で記録全体が自動削除されます。処理が遅れた場合は復旧後に削除されます。ゴミ箱では復元できる期限を確認できます。</p><p>選手登録や他の試合は消えません。端末に保存したPDFも残ります。以前の「保管」はなくなり、保管していた試合は通常の一覧に表示されます。試用データの期限切れ削除は、この端末でアプリを開いたときに行います。</p></details>
     <details className="panel"><summary>スコアシートと印刷</summary><p>「スコアシート情報」で大会、会場、時間、選手、先発、審判や記録係などを入力して保存します。相手選手は背番号を追加できます。ファウルの種類やフリースローの付記、特殊なケースは記録画面で選びます。</p><p>試合結果のスコアシート画面で未記入・未確認の項目を確認できます。「拡大して見る」で表示を変え、「PDFを保存」でPDFを作ります。「印刷・印刷用画面」は端末の印刷画面を開きます。署名欄は印刷後に記入できます。「スコアシートの情報を入力・確認」で不足情報を補足します。</p></details>
